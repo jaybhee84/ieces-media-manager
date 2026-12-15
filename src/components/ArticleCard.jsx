@@ -1,6 +1,7 @@
 export default function ArticleCard({ article, onEdit, onDelete, canEdit = true, isTeacher, removing }) {
   const photoCount = article.photos?.length || 0;
   const firstPhoto = photoCount > 0 ? article.photos[0] : null;
+  const videoCount = article.videos?.length || 0;
 
   return (
     <div data-removing={removing || undefined} className="article-card bg-white rounded-2xl border border-slate-200/80 shadow-xs hover:shadow-md transition-all duration-200 overflow-hidden flex flex-col group">
@@ -21,9 +22,14 @@ export default function ArticleCard({ article, onEdit, onDelete, canEdit = true,
           </div>
         )}
 
-        {photoCount > 0 && (
+        {(photoCount > 0 || videoCount > 0) && (
           <div className="absolute bottom-2 right-2 bg-black/60 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
-            {photoCount} photo{photoCount !== 1 ? "s" : ""}
+            {[
+              photoCount > 0 && `${photoCount} photo${photoCount !== 1 ? "s" : ""}`,
+              videoCount > 0 && `${videoCount} video${videoCount !== 1 ? "s" : ""}`,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </div>
         )}
       </div>

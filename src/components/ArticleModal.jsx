@@ -28,6 +28,9 @@ export default function ArticleModal({
   const [year, setYear] = useState(article?.year || String(currentYear));
   const [photos, setPhotos] = useState(article?.photos || []);
   const [uploading, setUploading] = useState(false);
+  const [videos, setVideos] = useState(article?.videos || []);
+  const [videoStatus, setVideoStatus] = useState("");
+  const [uploadingVideo, setUploadingVideo] = useState(false);
   const [saving, setSaving] = useState(false);
   const [isDraggingDoc, setIsDraggingDoc] = useState(false);
   const [parsingDoc, setParsingDoc] = useState(false);
@@ -195,6 +198,55 @@ export default function ArticleModal({
     setUploading(false);
   };
 
+  // Videos are compressed on this PC (see pick-videos in main.js) before upload.
+  const handleAddVideos = async () => {
+    if (!window.electron?.pickVideos) {
+      alert("Video upload is only available in the desktop app.");
+      return;
+    }
+    const stopProgress = window.electron.onVideoProgress(({ name, index, total, progress }) => {
+      const count = total > 1 ? ` (${index + 1} of ${total})` : "";
+      setVideoStatus(`Compressing ${name}${count}… ${Math.round(progress * 100)}%`);
+    });
+    setUploadingVideo(true);
+
+    try {
+      const picked = await window.electron.pickVideos();
+      const dateFolderPath = `${year}/${monthToNum(month)}/${String(day).padStart(2, "0")}`;
+      const uploadedUrls = [];
+
+      for (const video of picked) {
+        if (video.error) {
+          alert(`${video.name}: ${video.error}`);
+          continue;
+        }
+        setVideoStatus(`Uploading ${video.name} (${(video.data.length / 1048576).toFixed(1)} MB)…`);
+        const fileName = `${Date.now()}-${Math.random().toString(36).substring(2)}.mp4`;
+        const filePath = `${userId}/${dateFolderPath}/${fileName}`;
+        const { error } = await supabase.storage
+          .from("news-photos")
+          .upload(filePath, new Blob([video.data], { type: "video/mp4" }), {
+            contentType: "video/mp4",
+          });
+        if (error) {
+          console.error("Video Upload Error:", error);
+          alert(`Upload error: ${error.message}`);
+          continue;
+        }
+        const { data } = supabase.storage.from("news-photos").getPublicUrl(filePath);
+        if (data?.publicUrl) uploadedUrls.push(data.publicUrl);
+      }
+      setVideos((prev) => [...prev, ...uploadedUrls]);
+    } catch (error) {
+      console.error("Video Error:", error);
+      alert(`Video error: ${error.message}`);
+    } finally {
+      stopProgress();
+      setVideoStatus("");
+      setUploadingVideo(false);
+    }
+  };
+
   const handleRemovePhoto = (urlToRemove) => {
     setPhotos((prev) => prev.filter((url) => url !== urlToRemove));
   };
@@ -215,6 +267,7 @@ export default function ArticleModal({
       month,
       year,
       photos,
+      videos,
     };
 
     try {
@@ -231,6 +284,16 @@ export default function ArticleModal({
           .from("news_articles")
           .insert([payload]);
         if (error) throw error;
+      }
+      // Delete removed videos from storage once the article no longer uses them.
+      // Only teachers may delete files (storage policy "Media delete news photos").
+      const removedPaths = (article?.videos || [])
+        .filter((url) => !videos.includes(url))
+        .map((url) => url.split("/news-photos/")[1])
+        .filter(Boolean);
+      if (isTeacher && removedPaths.length) {
+        const { error } = await supabase.storage.from("news-photos").remove(removedPaths);
+        if (error) console.error("Video Delete Error:", error);
       }
       closeThen(onSaved);
     } catch (err) {
@@ -460,6 +523,52 @@ export default function ArticleModal({
             )}
           </div>
 
+          {/* VIDEOS */}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Videos
+              </label>
+              <button
+                type="button"
+                onClick={handleAddVideos}
+                disabled={uploadingVideo}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-700 bg-white hover:bg-slate-50 transition disabled:opacity-50"
+              >
+                + Add Videos
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400 mb-2">
+              Videos are compressed to a small web MP4 (up to 5 minutes each) before upload.
+            </p>
+
+            {videoStatus && (
+              <p className="text-xs text-rose-900 font-medium mb-2 animate-pulse">
+                {videoStatus}
+              </p>
+            )}
+
+            {videos.length > 0 && (
+              <div className="grid grid-cols-2 gap-2 border border-slate-200 rounded-xl p-2 bg-slate-50 max-h-48 overflow-y-auto">
+                {videos.map((url) => (
+                  <div
+                    key={url}
+                    className="relative group rounded-lg overflow-hidden border border-slate-200 bg-black"
+                  >
+                    <video src={url} controls preload="metadata" className="w-full aspect-video" />
+                    <button
+                      type="button"
+                      onClick={() => setVideos((prev) => prev.filter((v) => v !== url))}
+                      className="absolute top-1 right-1 w-5 h-5 bg-black/60 text-white rounded-full text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {isTeacher && article?.status === "pending" && (
             <label className="flex items-center gap-2 text-sm font-bold text-rose-900">
               <input type="checkbox" checked={approve} onChange={e => setApprove(e.target.checked)} />
@@ -478,7 +587,7 @@ export default function ArticleModal({
             </button>
             <button
               type="submit"
-              disabled={saving || uploading || parsingDoc}
+              disabled={saving || uploading || uploadingVideo || parsingDoc}
               className="px-5 py-2.5 rounded-xl text-white text-sm font-bold shadow-xs transition-all hover:opacity-90 disabled:opacity-50"
               style={{
                 background: "linear-gradient(135deg, #7B1C1C, #881337)",

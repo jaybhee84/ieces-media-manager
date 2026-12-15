@@ -2,6 +2,25 @@ const { app, BrowserWindow, ipcMain, shell, dialog, Menu } = require('electron')
 const path = require('path')
 const { autoUpdater } = require('electron-updater')
 const fs = require('fs')
+const os = require('os')
+const { spawn } = require('child_process')
+
+// The packaged binary lives outside app.asar (see build.asarUnpack).
+const ffmpegPath = require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked')
+
+// Keep videos small so Supabase storage lasts: ≤720p, ≤30 fps, ~1 Mbps cap.
+const MAX_VIDEO_SECONDS = 5 * 60
+const MAX_VIDEO_BYTES = 45 * 1024 * 1024 // under Supabase's 50 MB upload limit
+const VIDEO_ARGS = [
+  '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2',
+  '-fpsmax', '30',
+  '-c:v', 'libx264', '-preset', 'slow', '-crf', '28',
+  '-maxrate', '1M', '-bufsize', '2M',
+  '-pix_fmt', 'yuv420p',
+  '-c:a', 'aac', '-b:a', '64k', '-ac', '1',
+  '-map_metadata', '-1',
+  '-movflags', '+faststart',
+]
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
 
@@ -156,6 +175,81 @@ ipcMain.handle('pick-images', async () => {
       ? 'image/webp'
       : 'image/jpeg',
   }))
+})
+
+function toSeconds(h, m, s) {
+  return Number(h) * 3600 + Number(m) * 60 + Number(s)
+}
+
+function compressVideo(input, output, onProgress) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(ffmpegPath, ['-hide_banner', '-y', '-i', input, ...VIDEO_ARGS, output])
+    let duration = 0
+    let log = ''
+    let tooLong = false
+
+    proc.stderr.on('data', (chunk) => {
+      const text = chunk.toString()
+      log = (log + text).slice(-4000)
+
+      const d = text.match(/Duration: (\d+):(\d+):([\d.]+)/)
+      if (d && !duration) {
+        duration = toSeconds(d[1], d[2], d[3])
+        if (duration > MAX_VIDEO_SECONDS) {
+          tooLong = true
+          proc.kill()
+        }
+      }
+      const t = text.match(/time=(\d+):(\d+):([\d.]+)/g)
+      if (t && duration) {
+        const [, h, m, s] = t[t.length - 1].match(/(\d+):(\d+):([\d.]+)/)
+        onProgress(Math.min(1, toSeconds(h, m, s) / duration))
+      }
+    })
+    proc.on('error', reject)
+    proc.on('close', (code) => {
+      if (tooLong) {
+        reject(new Error(`Videos can be at most ${MAX_VIDEO_SECONDS / 60} minutes long.`))
+      } else if (code !== 0) {
+        reject(new Error(`Could not convert this video.\n${log.trim().split('\n').pop()}`))
+      } else {
+        resolve()
+      }
+    })
+  })
+}
+
+// IPC: pick videos and compress each one to a small web MP4
+ipcMain.handle('pick-videos', async (event) => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select Videos',
+    filters: [{ name: 'Videos', extensions: ['mp4', 'mov', 'm4v', 'avi', 'mkv', 'webm', 'wmv', '3gp'] }],
+    properties: ['openFile', 'multiSelections'],
+  })
+  if (result.canceled) return []
+
+  const videos = []
+  for (const [index, input] of result.filePaths.entries()) {
+    const name = path.basename(input)
+    const output = path.join(os.tmpdir(), `ieces-video-${Date.now()}-${index}.mp4`)
+    const report = (progress) =>
+      event.sender.send('video-progress', { name, index, total: result.filePaths.length, progress })
+
+    try {
+      report(0)
+      await compressVideo(input, output, report)
+      const data = fs.readFileSync(output)
+      if (data.length > MAX_VIDEO_BYTES) {
+        throw new Error('This video is still too large after compression. Please trim it and try again.')
+      }
+      videos.push({ name: name.replace(/\.[^.]+$/, '.mp4'), data, originalSize: fs.statSync(input).size })
+    } catch (error) {
+      videos.push({ name, error: error.message })
+    } finally {
+      fs.rm(output, { force: true }, () => {})
+    }
+  }
+  return videos
 })
 
 // IPC: open URL in browser

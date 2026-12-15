@@ -71,8 +71,9 @@ export default function DashboardPage({ session, profile }) {
       .eq("id", deleteTarget.id)
       .select("id");
 
-    if (!error && deleted?.length && deleteTarget.photos?.length) {
-      const paths = deleteTarget.photos
+    const media = [...(deleteTarget.photos || []), ...(deleteTarget.videos || [])];
+    if (!error && deleted?.length && media.length) {
+      const paths = media
         .map((url) => {
           const parts = url.split("/news-photos/");
           return parts[1] || "";

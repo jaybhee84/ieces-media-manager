@@ -1,6 +1,6 @@
 {
   "name": "ieces-media-manager",
-  "version": "3.2.2",
+  "version": "3.3.0",
   "description": "IECES Media Manager — upload and manage school media for the website",
   "main": "src/main.js",
   "scripts": {
@@ -23,6 +23,9 @@
       "dist/**/*",
       "src/main.js",
       "src/preload.js"
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**"
     ],
     "win": {
       "target": [
@@ -55,6 +58,7 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
     "electron-updater": "^6.8.11",
+    "ffmpeg-static": "^5.3.0",
     "mammoth": "^1.13.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
@@ -70,5 +74,8 @@
     "vite": "^8.4.2",
     "vite-plugin-electron": "^1.2.0",
     "wait-on": "^9.5.1"
+  },
+  "allowScripts": {
+    "ffmpeg-static@5.3.0": true
   }
 }
